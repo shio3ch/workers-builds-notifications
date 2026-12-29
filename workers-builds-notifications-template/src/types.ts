@@ -7,8 +7,9 @@
 // =============================================================================
 
 export interface Env {
-	SLACK_WEBHOOK_URL: string;
-	CLOUDFLARE_API_TOKEN: string;
+	DISCORD_WEBHOOK_URL?: string;
+	SLACK_WEBHOOK_URL?: string;
+	CLOUDFLARE_API_TOKEN?: string;
 }
 
 // =============================================================================

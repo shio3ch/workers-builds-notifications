@@ -1,8 +1,7 @@
 /**
- * Cloudflare Workers Builds → Slack Notifications
+ * Cloudflare Workers Builds → Discord or Slack Notifications
  *
- * This worker consumes build events from a Cloudflare Queue and sends
- * notifications to Slack with:
+ * Discord receives a build summary and dashboard link. Slack can also show
  * - Preview/Live URLs for successful builds
  * - Error messages for failed builds
  * - Cancellation notices for cancelled builds
@@ -13,14 +12,15 @@
  */
 
 import type { Env, CloudflareEvent } from "./types";
+import { sendDiscordNotification } from "./discord";
 import { getBuildStatus } from "./helpers";
 import { fetchBuildUrls, fetchBuildLogs } from "./api";
 import { buildSlackPayload, sendSlackNotification } from "./slack";
 
 export default {
 	async queue(batch: MessageBatch<CloudflareEvent>, env: Env): Promise<void> {
-		if (!env.SLACK_WEBHOOK_URL) {
-			console.error("SLACK_WEBHOOK_URL is not configured");
+		if (!env.DISCORD_WEBHOOK_URL && !env.SLACK_WEBHOOK_URL) {
+			console.error("No notification webhook configured");
 			for (const message of batch.messages) {
 				message.ack();
 			}
@@ -33,7 +33,7 @@ export default {
 
 				// Validate event structure
 				if (!event?.type || !event?.payload || !event?.metadata) {
-					console.error("Invalid event structure:", JSON.stringify(event));
+					console.error("Invalid event structure");
 					message.ack();
 					continue;
 				}
@@ -41,6 +41,18 @@ export default {
 				// Skip started/queued events - no notification needed
 				if (event.type.includes("started") || event.type.includes("queued")) {
 					message.ack();
+					continue;
+				}
+
+				if (env.DISCORD_WEBHOOK_URL) {
+					try {
+						await sendDiscordNotification(env.DISCORD_WEBHOOK_URL, event);
+						message.ack();
+					} catch {
+						// Network exceptions can include the secret webhook URL.
+						console.error("Discord delivery failed", event.payload.buildUuid);
+						message.retry({ delaySeconds: 30 });
+					}
 					continue;
 				}
 
@@ -59,7 +71,9 @@ export default {
 
 				// Build and send Slack notification
 				const payload = buildSlackPayload(event, previewUrl, liveUrl, logs);
-				await sendSlackNotification(env.SLACK_WEBHOOK_URL, payload);
+				if (env.SLACK_WEBHOOK_URL) {
+					await sendSlackNotification(env.SLACK_WEBHOOK_URL, payload);
+				}
 
 				message.ack();
 			} catch (error) {

@@ -1,6 +1,7 @@
 import { env, createMessageBatch } from "cloudflare:test";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import worker, { type CloudflareEvent } from "../src/index";
+import worker from "../src/index";
+import type { CloudflareEvent } from "../src/types";
 import { extractBuildError } from "../src/helpers";
 
 // =============================================================================
@@ -127,6 +128,79 @@ describe("Workers Builds Notifications", () => {
 			return handler(url, init);
 		};
 	}
+
+	describe("Discord", () => {
+		const discord = "https://discord.com/api/webhooks/123/test-token";
+
+		it.each([
+			["succeeded", "成功"],
+			["failed", "失敗"],
+			["canceled", "キャンセル"],
+		])("reports %s with a link and no log content", async (outcome, label) => {
+			mockFetch(() => new Response("{}"));
+			const event = createMockEvent({
+				type: "cf.workersBuilds.worker.build." + outcome,
+			});
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(event),
+			]);
+			await worker.queue(batch, { ...env, DISCORD_WEBHOOK_URL: discord });
+			expect(fetchCalls).toHaveLength(1);
+			expect(fetchCalls[0].url).toBe(discord + "?wait=true");
+			const body = JSON.parse(fetchCalls[0].init?.body as string);
+			expect(body.allowed_mentions.parse).toEqual([]);
+			expect(body.embeds[0].title).toContain(label);
+			expect(body.embeds[0].url).toContain(event.payload.buildUuid);
+			expect(JSON.stringify(body)).toContain("abc123d");
+			expect(JSON.stringify(body)).not.toContain("developer@example.com");
+		});
+
+		it("uses the native Discord endpoint for a Slack-compatible URL", async () => {
+			mockFetch(() => new Response("{}"));
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(createMockEvent()),
+			]);
+			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord + "/slack" });
+			expect(fetchCalls[0].url).toBe(discord + "?wait=true");
+		});
+
+		it("does not forward the payload to another host", async () => {
+			mockFetch(() => new Response("{}"));
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(createMockEvent()),
+			]);
+			await worker.queue(batch, {
+				DISCORD_WEBHOOK_URL: discord.replace(
+					"discord.com",
+					"discord.com.example.org",
+				),
+			});
+			expect(fetchCalls).toHaveLength(0);
+		});
+
+		it("retries a rate-limited delivery without acknowledging it", async () => {
+			mockFetch(() => new Response("slow down", { status: 429 }));
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(createMockEvent()),
+			]);
+			const retry = vi.spyOn(batch.messages[0], "retry");
+			const ack = vi.spyOn(batch.messages[0], "ack");
+			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord });
+			expect(retry).toHaveBeenCalledOnce();
+			expect(ack).not.toHaveBeenCalled();
+		});
+
+		it("ignores started events", async () => {
+			mockFetch(() => new Response("{}"));
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(
+					createMockEvent({ type: "cf.workersBuilds.worker.build.started" }),
+				),
+			]);
+			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord });
+			expect(fetchCalls).toHaveLength(0);
+		});
+	});
 
 	// =========================================================================
 	// SUCCESS EVENTS

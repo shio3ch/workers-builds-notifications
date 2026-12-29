@@ -101,7 +101,10 @@ wrangler deploy
 1. Go to your Discord server → **Server Settings** → **Integrations** → **Webhooks**
 2. Click **New Webhook** → Select your channel
 3. Copy the webhook URL
-4. Append `/slack` to the URL (Discord supports Slack-formatted payloads)
+4. Set the URL as the **runtime secret** `DISCORD_WEBHOOK_URL` on the notification Worker. You can also use a Discord URL that ends in `/slack`.
+5. Continue with the event subscription in section 6. Discord notifications do not require a Cloudflare API token at runtime.
+
+The [Discord webhook](https://docs.discord.com/developers/resources/webhook) sends a Japanese status summary, branch, short commit ID, and a link to the build. It omits log contents and author details, disables mentions, and retries delivery through the queue. If both webhooks are configured, only Discord receives the event.
 
 #### Other Webhooks
 
@@ -109,7 +112,7 @@ Modify the payload format in `src/index.ts` to match your webhook's expected for
 
 ---
 
-### 4. Create a Cloudflare API Token
+### 4. Create a Cloudflare API Token for Slack details
 
 1. Go to [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens)
 2. Click **Create Token** → **Create Custom Token**
@@ -123,18 +126,24 @@ Modify the payload format in `src/index.ts` to match your webhook's expected for
 
 ### 5. Set Secrets
 
+Keep runtime secrets separate from [Workers Builds settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/). Setting `CLOUDFLARE_API_TOKEN` in the build environment can override deployment credentials.
+
 #### Option A: Via Dashboard
 
 1. Go to [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages)
 2. Select your deployed worker
 3. Go to **Settings** → **Variables and Secrets**
 4. Add:
-   - `SLACK_WEBHOOK_URL` → Your webhook URL
-   - `CLOUDFLARE_API_TOKEN` → Your API token
+   - For Discord, set `DISCORD_WEBHOOK_URL`.
+   - For Slack, set `SLACK_WEBHOOK_URL` and optionally `CLOUDFLARE_API_TOKEN`.
 
 #### Option B: Via CLI
 
 ```bash
+# Discord
+wrangler secret put DISCORD_WEBHOOK_URL
+
+# Or Slack
 wrangler secret put SLACK_WEBHOOK_URL
 # Paste your webhook URL
 
@@ -163,8 +172,8 @@ Subscribe your queue to Workers Builds events.
 ```bash
 wrangler queues subscription create builds-event-subscriptions \
   --source workersBuilds.worker \
-  --events build.succeeded,build.failed \
-  --worker-name <YOUR_CONSUMER_WORKER_NAME>
+  --events build.succeeded,build.failed,build.canceled \
+  --worker-name <WORKER_TO_MONITOR>
 ```
 
 > For more details, see [Event Subscriptions Documentation](https://developers.cloudflare.com/queues/event-subscriptions/)
@@ -173,7 +182,7 @@ wrangler queues subscription create builds-event-subscriptions \
 
 ### 7. Test It!
 
-Trigger a build on any worker in your account. You should see a notification in your channel within seconds!
+Trigger a build on a Worker covered by the subscription. Allow time for the queue to deliver its batch.
 
 ---
 
@@ -186,7 +195,7 @@ Trigger a build on any worker in your account. You should see a notification in 
 └─────────────────┘     └─────────────┘     └──────────────────┘     └─────────┘
 ```
 
-1. **Any worker** in your account triggers a build
+1. **A subscribed Worker** in your account triggers a build
 2. **Workers Builds** publishes an event to your **Queue**
 3. **This consumer worker** processes the event and sends a notification to your **webhook**
 
@@ -194,12 +203,14 @@ Trigger a build on any worker in your account. You should see a notification in 
 
 ## Event Types
 
-| Event                           | Notification      |
-| ------------------------------- | ----------------- |
-| ✅ Build succeeded (production) | Live Worker URL   |
-| ✅ Build succeeded (preview)    | Preview URL       |
-| ❌ Build failed                 | Error message     |
-| ⚠️ Build cancelled              | Cancellation note |
+Discord links to the build dashboard for every outcome. Slack can include the following details.
+
+| Event                           | Slack notification |
+| ------------------------------- | ------------------ |
+| ✅ Build succeeded (production) | Live Worker URL    |
+| ✅ Build succeeded (preview)    | Preview URL        |
+| ❌ Build failed                 | Error message      |
+| ⚠️ Build cancelled              | Cancellation note  |
 
 > **Note:** Build started/queued events are acknowledged but do not send notifications.
 
@@ -254,7 +265,8 @@ Trigger a build on any worker in your account. You should see a notification in 
 
 | Variable               | Description                                                                 |
 | ---------------------- | --------------------------------------------------------------------------- |
-| `SLACK_WEBHOOK_URL`    | Webhook URL (Slack, Discord, or custom)                                     |
+| `DISCORD_WEBHOOK_URL`  | Discord webhook for build summaries                                         |
+| `SLACK_WEBHOOK_URL`    | Slack-compatible webhook                                                    |
 | `CLOUDFLARE_API_TOKEN` | API token with Workers Builds Configuration: Read and Workers Scripts: Read |
 
 ### Queue Settings (wrangler.jsonc)
@@ -279,7 +291,7 @@ The queue must be created before deploying. See [Step 1: Create a Queue](#1-crea
 2. **Check worker logs**: Dashboard → Workers → Your consumer worker → Logs
 3. **Verify subscription**: Dashboard → Queues → Your queue → Subscriptions tab
 
-### "Invalid token" error in logs
+### "Invalid token" error in Slack enrichment logs
 
 - Verify `CLOUDFLARE_API_TOKEN` is set in worker settings
 - Ensure token has correct permissions (Workers Builds Configuration: Read, Workers Scripts: Read)
