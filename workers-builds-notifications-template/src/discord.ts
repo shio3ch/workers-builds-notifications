@@ -47,7 +47,8 @@ export async function sendDiscordNotification(
 	// Link to authenticated logs instead of forwarding their contents.
 	const response = await fetch(url, {
 		method: "POST",
-		redirect: "error",
+		// This compatibility date rejects "error". Reject 3xx via response.ok below.
+		redirect: "manual",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({
 			allowed_mentions: { parse: [] },

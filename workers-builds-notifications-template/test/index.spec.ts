@@ -147,6 +147,9 @@ describe("Workers Builds Notifications", () => {
 			await worker.queue(batch, { ...env, DISCORD_WEBHOOK_URL: discord });
 			expect(fetchCalls).toHaveLength(1);
 			expect(fetchCalls[0].url).toBe(discord + "?wait=true");
+			// The fetch mock bypasses workerd's validation of RequestInit.
+			const request = new Request(fetchCalls[0].url, fetchCalls[0].init);
+			expect(request.redirect).toBe("manual");
 			const body = JSON.parse(fetchCalls[0].init?.body as string);
 			expect(body.allowed_mentions.parse).toEqual([]);
 			expect(body.embeds[0].title).toContain(label);
@@ -178,8 +181,8 @@ describe("Workers Builds Notifications", () => {
 			expect(fetchCalls).toHaveLength(0);
 		});
 
-		it("retries a rate-limited delivery without acknowledging it", async () => {
-			mockFetch(() => new Response("slow down", { status: 429 }));
+		it.each([307, 429])("retries HTTP %i without ack", async (status) => {
+			mockFetch(() => new Response(null, { status }));
 			const batch = createMessageBatch("builds-event-subscriptions", [
 				createQueueMessage(createMockEvent()),
 			]);
