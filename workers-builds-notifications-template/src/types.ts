@@ -8,6 +8,8 @@
 
 export interface Env {
 	DISCORD_WEBHOOK_URL?: string;
+	GITHUB_TOKEN?: string;
+	[name: `GAME_URL_${string}`]: string | undefined;
 	SLACK_WEBHOOK_URL?: string;
 	CLOUDFLARE_API_TOKEN?: string;
 }

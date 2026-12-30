@@ -46,7 +46,7 @@ export default {
 
 				if (env.DISCORD_WEBHOOK_URL) {
 					try {
-						await sendDiscordNotification(env.DISCORD_WEBHOOK_URL, event);
+						await sendDiscordNotification(env.DISCORD_WEBHOOK_URL, event, env);
 						message.ack();
 					} catch {
 						// Network exceptions can include the secret webhook URL.

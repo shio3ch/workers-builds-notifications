@@ -70,7 +70,7 @@ export function getCommitUrl(event: CloudflareEvent): string | null {
 		return null;
 	}
 
-	if (meta.providerType === "github") {
+	if (meta.providerType?.toLowerCase() === "github") {
 		return `https://github.com/${meta.providerAccountName}/${meta.repoName}/commit/${meta.commitHash}`;
 	}
 	if (meta.providerType === "gitlab") {

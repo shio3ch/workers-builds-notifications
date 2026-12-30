@@ -1,5 +1,6 @@
-import { getBuildStatus, getDashboardUrl } from "./helpers";
-import type { CloudflareEvent } from "./types";
+import { fetchCommitStats } from "./github";
+import { getBuildStatus, getCommitUrl, getDashboardUrl } from "./helpers";
+import type { CloudflareEvent, Env } from "./types";
 
 const FIELD_VALUE_LIMIT = 1024;
 
@@ -15,9 +16,39 @@ function commitSubject(message?: string): string {
 	);
 }
 
+function duration(start: number, end: number): string | undefined {
+	if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return;
+	const seconds = Math.round((end - start) / 1000);
+	const minutes = Math.floor(seconds / 60);
+	return (minutes ? minutes + "分" : "") + (seconds % 60) + "秒";
+}
+
+function gameUrl(event: CloudflareEvent, env: Env): string | undefined {
+	const name = event.source?.workerName;
+	if (!name || event.payload.buildTriggerMetadata?.branch !== "main") return;
+	const configured = env[`GAME_URL_${name.toUpperCase().replaceAll("-", "_")}`];
+	if (!configured) return;
+	try {
+		const url = new URL(configured);
+		if (
+			url.protocol === "https:" &&
+			!url.username &&
+			!url.password &&
+			!url.search &&
+			!url.hash &&
+			!/[()]/.test(url.href) &&
+			url.href.length <= 512
+		)
+			return url.href;
+	} catch {
+		// Invalid optional links should never prevent delivery.
+	}
+}
+
 export async function sendDiscordNotification(
 	webhook: string,
 	event: CloudflareEvent,
+	env: Env,
 ): Promise<void> {
 	const status = getBuildStatus(event);
 	const result = status.isCancelled
@@ -43,6 +74,9 @@ export async function sendDiscordNotification(
 	const meta = event.payload.buildTriggerMetadata;
 	const worker = event.source?.workerName || meta?.repoName || "Worker";
 	const fields = [];
+	const success = status.isSucceeded && !status.isCancelled;
+	const logs = getDashboardUrl(event);
+	let footer;
 	if (meta?.branch) {
 		fields.push({
 			name: "ブランチ",
@@ -51,13 +85,39 @@ export async function sendDiscordNotification(
 		});
 	}
 	if (meta?.commitHash) {
+		const hash = meta.commitHash.slice(0, 7);
+		const commitUrl = success ? getCommitUrl(event) : null;
+		const link = `[${hash}](${commitUrl})`;
 		fields.push({
 			name: "コミット",
-			value: meta.commitHash.slice(0, 7),
+			value:
+				commitUrl &&
+				!/[()\s]/.test(commitUrl) &&
+				link.length <= FIELD_VALUE_LIMIT
+					? link
+					: hash,
 			inline: true,
 		});
 	}
-	if (status.isSucceeded && !status.isCancelled) {
+	if (success) {
+		const end = Date.parse(event.payload.stoppedAt ?? "");
+		const elapsed = duration(Date.parse(event.payload.createdAt), end);
+		if (elapsed)
+			fields.push({ name: "所要時間", value: elapsed, inline: true });
+		if (Number.isFinite(end)) {
+			footer = {
+				text:
+					new Date(end).toLocaleString("ja-JP", {
+						timeZone: "Asia/Tokyo",
+						year: "numeric",
+						month: "2-digit",
+						day: "2-digit",
+						hour: "2-digit",
+						minute: "2-digit",
+						hourCycle: "h23",
+					}) + " JST",
+			};
+		}
 		const subject = commitSubject(meta?.commitMessage);
 		if (subject) {
 			fields.push({
@@ -66,6 +126,24 @@ export async function sendDiscordNotification(
 				inline: false,
 			});
 		}
+		const stats = await fetchCommitStats(meta, env.GITHUB_TOKEN);
+		if (stats) {
+			fields.push({
+				name: "変更内容",
+				value: `📁 ${stats.changedFilesIfAvailable}ファイル　🟢 +${stats.additions}　🔴 -${stats.deletions}`,
+				inline: false,
+			});
+		}
+		const game = gameUrl(event, env);
+		const links = [];
+		if (game) links.push(`🌐 [ゲームを開く](${game})`);
+		if (logs) links.push(`📋 [ビルドログ](${logs})`);
+		if (links.length)
+			fields.push({
+				name: "\u200b",
+				value: links.join("　｜　"),
+				inline: false,
+			});
 	}
 
 	// Link to authenticated logs instead of forwarding their contents.
@@ -79,7 +157,8 @@ export async function sendDiscordNotification(
 			embeds: [
 				{
 					title: worker.slice(0, 200) + " ｜ ビルド" + result.label,
-					url: getDashboardUrl(event) ?? undefined,
+					url: logs ?? undefined,
+					footer,
 					color: result.color,
 					fields,
 				},

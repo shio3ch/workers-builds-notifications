@@ -160,7 +160,7 @@ describe("Workers Builds Notifications", () => {
 			expect(JSON.stringify(body)).not.toContain("developer@example.com");
 			expect(JSON.stringify(body)).not.toContain("本文は表示しない");
 			if (outcome === "succeeded") {
-				expect(body.embeds[0].fields[2]).toEqual({
+				expect(body.embeds[0].fields[3]).toEqual({
 					name: "コミットメッセージ",
 					value: "feature: 戦闘背景を追加",
 					inline: false,
@@ -180,7 +180,7 @@ describe("Workers Builds Notifications", () => {
 			]);
 			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord });
 			const body = JSON.parse(fetchCalls[0].init?.body as string);
-			expect(body.embeds[0].fields).toHaveLength(2);
+			expect(JSON.stringify(body)).not.toContain("コミットメッセージ");
 			expect(JSON.stringify(body)).not.toContain("本文");
 		});
 
@@ -193,7 +193,167 @@ describe("Workers Builds Notifications", () => {
 			]);
 			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord });
 			const body = JSON.parse(fetchCalls[0].init?.body as string);
-			expect(body.embeds[0].fields[2].value).toBe("🌊".repeat(511) + "…");
+			expect(body.embeds[0].fields[3].value).toBe("🌊".repeat(511) + "…");
+		});
+
+		const gameEnv = {
+			DISCORD_WEBHOOK_URL: discord,
+			GITHUB_TOKEN: "test-read-only",
+			GAME_URL_TEST_WORKER: "https://play.example.org/",
+		};
+
+		async function notify(event: CloudflareEvent, settings = gameEnv) {
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(event),
+			]);
+			const ack = vi.spyOn(batch.messages[0], "ack");
+			await worker.queue(batch, settings);
+			expect(ack).toHaveBeenCalledOnce();
+			const calls = fetchCalls.filter(({ url }) => url.startsWith(discord));
+			expect(calls).toHaveLength(1);
+			const body = JSON.parse(calls[0].init?.body as string);
+			expect(JSON.stringify(body)).not.toContain(gameEnv.GITHUB_TOKEN);
+			return body.embeds[0];
+		}
+
+		it("links the exact commit and shows its stats, timing, game and logs", async () => {
+			const event = createMockEvent();
+			event.payload.createdAt = "2025-05-01T14:59:26Z";
+			event.payload.stoppedAt = "2025-05-01T15:00:13Z";
+			const hash = "abcd".repeat(16);
+			event.payload.buildTriggerMetadata!.commitHash = hash;
+			mockFetch((url) =>
+				url === "https://api.github.com/graphql"
+					? Response.json({
+							data: {
+								repository: {
+									object: {
+										changedFilesIfAvailable: 9,
+										additions: 282,
+										deletions: 16,
+									},
+								},
+							},
+						})
+					: new Response("{}"),
+			);
+			const embed = await notify(event);
+			expect(fetchCalls).toHaveLength(2);
+			const init = fetchCalls[0].init!;
+			expect(init.redirect).toBe("manual");
+			expect(new Headers(init.headers).get("Authorization")).toBe(
+				"Bearer test-read-only",
+			);
+			expect(JSON.parse(init.body as string).variables).toEqual({
+				owner: "cloudflare",
+				name: "test-worker-repo",
+				sha: hash,
+			});
+			expect(
+				embed.fields.map((field: { value: string }) => field.value),
+			).toEqual([
+				"main",
+				"[abcdabc](https://github.com/cloudflare/test-worker-repo/commit/" +
+					hash +
+					")",
+				"47秒",
+				"Fix bug in authentication",
+				"📁 9ファイル　🟢 +282　🔴 -16",
+				"🌐 [ゲームを開く](https://play.example.org/)　｜　📋 [ビルドログ](" +
+					embed.url +
+					")",
+			]);
+			expect(embed.footer.text).toBe("2025/05/02 00:00 JST");
+		});
+
+		it.each([403, 429, 500, 200, 0])(
+			"still delivers success when GitHub is unavailable (%i)",
+			async (code) => {
+				mockFetch((url) => {
+					if (url.startsWith(discord)) return new Response("{}");
+					if (!code) throw new Error("network failure");
+					return Response.json(
+						{ errors: [{ message: "private details" }] },
+						{ status: code },
+					);
+				});
+				const event = createMockEvent();
+				event.payload.buildTriggerMetadata!.commitHash = "a".repeat(40);
+				const embed = await notify(event);
+				expect(fetchCalls).toHaveLength(2);
+				expect(JSON.stringify(embed)).not.toMatch(/変更内容|private details/);
+				expect(JSON.stringify(embed)).toContain("1分18秒");
+			},
+		);
+
+		it("never links a preview branch or a different Worker to the game", async () => {
+			mockFetch(() => new Response("{}"));
+			const event = createMockEvent();
+			event.payload.buildTriggerMetadata!.branch = "feature";
+			event.payload.stoppedAt = "bad-date";
+			const preview = await notify(event);
+			expect(preview.footer).toBeUndefined();
+			expect(JSON.stringify(preview)).not.toMatch(/所要時間|ゲームを開く/);
+			fetchCalls = [];
+			event.payload.buildTriggerMetadata!.branch = "main";
+			event.source.workerName = "another-worker";
+			event.payload.stoppedAt = "2025-04-30T00:00:00Z";
+			expect(JSON.stringify(await notify(event))).not.toMatch(
+				/所要時間|ゲームを開く/,
+			);
+		});
+
+		it.each([
+			"http://example.org",
+			"invalid",
+			"https://example.org/?secret=value",
+			"https://user:pass@example.org/",
+		])("omits an unsafe game link (%s)", async (value) => {
+			mockFetch(() => new Response("{}"));
+			const embed = await notify(createMockEvent(), {
+				...gameEnv,
+				GAME_URL_TEST_WORKER: value,
+			});
+			expect(JSON.stringify(embed)).not.toContain("ゲームを開く");
+			expect(JSON.stringify(embed)).toContain("ビルドログ");
+		});
+
+		it("does not guess a file count when GitHub returns null", async () => {
+			mockFetch(() =>
+				Response.json({
+					data: {
+						repository: {
+							object: {
+								changedFilesIfAvailable: null,
+								additions: 5,
+								deletions: 0,
+							},
+						},
+					},
+				}),
+			);
+			const event = createMockEvent();
+			event.payload.buildTriggerMetadata!.commitHash = "a".repeat(40);
+			const embed = await notify(event);
+			expect(fetchCalls).toHaveLength(2);
+			expect(JSON.stringify(embed)).not.toContain("変更内容");
+		});
+
+		it("skips enrichment for failed builds and missing metadata", async () => {
+			mockFetch(() => new Response("{}"));
+			const event = createMockEvent({
+				type: "cf.workersBuilds.worker.build.failed",
+			});
+			event.payload.buildTriggerMetadata!.commitHash = "b".repeat(40);
+			expect((await notify(event)).fields).toHaveLength(2);
+			expect(fetchCalls).toHaveLength(1);
+			fetchCalls = [];
+			event.type = "cf.workersBuilds.worker.build.succeeded";
+			delete event.payload.buildTriggerMetadata;
+			const embed = await notify(event);
+			expect(fetchCalls).toHaveLength(1);
+			expect(JSON.stringify(embed)).not.toMatch(/ゲームを開く|コミット/);
+			expect(JSON.stringify(embed)).toContain("ビルドログ");
 		});
 
 		it("uses the native Discord endpoint for a Slack-compatible URL", async () => {

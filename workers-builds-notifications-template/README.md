@@ -106,6 +106,20 @@ wrangler deploy
 
 The [Discord webhook](https://docs.discord.com/developers/resources/webhook) sends a Japanese status summary, branch, short commit ID, and a link to the build. Successful builds also show the first line of the commit message when present, truncated to fit [Discord's field limit](https://docs.discord.com/developers/resources/message#embed-object-embed-limits). It omits log contents and author details, disables mentions, and retries delivery through the queue. If both webhooks are configured, only Discord receives the event.
 
+For successful builds the short ID links to the commit when repository metadata is available. Elapsed time includes the queue wait (creation to stop), and the footer shows the stop time in Japan Standard Time. Missing timing fields are omitted.
+
+Two optional **runtime secrets** on the notification Worker enable the remaining fields. Keep these values out of the public repository. They are independent of each other.
+
+- `GAME_URL_<WORKER_NAME>` adds a game link for successful `main` builds of that Worker. Uppercase the source Worker name and replace hyphens with underscores. For example, set `GAME_URL_MY_GAME` to `https://play.example.org/` for `my-game`. Use an HTTPS URL without credentials, query strings, or fragments. Anyone in the Discord channel can see this URL.
+- `GITHUB_TOKEN` enables counts for files changed and lines added and removed in the **built commit**. Use a [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) restricted to the source repositories, with read-only Contents access. The [GitHub GraphQL request](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql) requests only aggregate counts. Unavailable counts, denied requests and timeouts omit the statistics without blocking Discord delivery.
+
+Use **Settings → Variables and Secrets** on the notification Worker or [Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/). With Wrangler, replace the example names and enter each value at the prompt.
+
+```sh
+npx wrangler secret put GAME_URL_MY_GAME --name my-notification-worker
+npx wrangler secret put GITHUB_TOKEN --name my-notification-worker
+```
+
 #### Other Webhooks
 
 Modify the payload format in `src/index.ts` to match your webhook's expected format.
@@ -263,11 +277,13 @@ Discord links to the build dashboard for every outcome. Slack can include the fo
 
 ### Environment Variables
 
-| Variable               | Description                                                                 |
-| ---------------------- | --------------------------------------------------------------------------- |
-| `DISCORD_WEBHOOK_URL`  | Discord webhook for build summaries                                         |
-| `SLACK_WEBHOOK_URL`    | Slack-compatible webhook                                                    |
-| `CLOUDFLARE_API_TOKEN` | API token with Workers Builds Configuration: Read and Workers Scripts: Read |
+| Variable                 | Description                                                                 |
+| ------------------------ | --------------------------------------------------------------------------- |
+| `DISCORD_WEBHOOK_URL`    | Discord webhook for build summaries                                         |
+| `GAME_URL_<WORKER_NAME>` | Optional HTTPS game link for main builds of the named Worker                |
+| `GITHUB_TOKEN`           | Optional read-only token for Discord commit statistics                      |
+| `SLACK_WEBHOOK_URL`      | Slack-compatible webhook                                                    |
+| `CLOUDFLARE_API_TOKEN`   | API token with Workers Builds Configuration: Read and Workers Scripts: Read |
 
 ### Queue Settings (wrangler.jsonc)
 
