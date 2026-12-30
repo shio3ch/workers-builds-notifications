@@ -141,6 +141,8 @@ describe("Workers Builds Notifications", () => {
 			const event = createMockEvent({
 				type: "cf.workersBuilds.worker.build." + outcome,
 			});
+			event.payload.buildTriggerMetadata!.commitMessage =
+				"feature: 戦闘背景を追加\r\n\r\n本文は表示しない";
 			const batch = createMessageBatch("builds-event-subscriptions", [
 				createQueueMessage(event),
 			]);
@@ -156,6 +158,42 @@ describe("Workers Builds Notifications", () => {
 			expect(body.embeds[0].url).toContain(event.payload.buildUuid);
 			expect(JSON.stringify(body)).toContain("abc123d");
 			expect(JSON.stringify(body)).not.toContain("developer@example.com");
+			expect(JSON.stringify(body)).not.toContain("本文は表示しない");
+			if (outcome === "succeeded") {
+				expect(body.embeds[0].fields[2]).toEqual({
+					name: "コミットメッセージ",
+					value: "feature: 戦闘背景を追加",
+					inline: false,
+				});
+			} else {
+				expect(body.embeds[0].fields).toHaveLength(2);
+				expect(JSON.stringify(body)).not.toContain("戦闘背景を追加");
+			}
+		});
+
+		it("omits a blank subject without taking text from the body", async () => {
+			mockFetch(() => new Response("{}"));
+			const event = createMockEvent();
+			event.payload.buildTriggerMetadata!.commitMessage = "  \n本文";
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(event),
+			]);
+			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord });
+			const body = JSON.parse(fetchCalls[0].init?.body as string);
+			expect(body.embeds[0].fields).toHaveLength(2);
+			expect(JSON.stringify(body)).not.toContain("本文");
+		});
+
+		it("keeps long subjects within Discord's field limit without splitting emoji", async () => {
+			mockFetch(() => new Response("{}"));
+			const event = createMockEvent();
+			event.payload.buildTriggerMetadata!.commitMessage = "🌊".repeat(513);
+			const batch = createMessageBatch("builds-event-subscriptions", [
+				createQueueMessage(event),
+			]);
+			await worker.queue(batch, { DISCORD_WEBHOOK_URL: discord });
+			const body = JSON.parse(fetchCalls[0].init?.body as string);
+			expect(body.embeds[0].fields[2].value).toBe("🌊".repeat(511) + "…");
 		});
 
 		it("uses the native Discord endpoint for a Slack-compatible URL", async () => {

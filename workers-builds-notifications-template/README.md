@@ -104,7 +104,7 @@ wrangler deploy
 4. Set the URL as the **runtime secret** `DISCORD_WEBHOOK_URL` on the notification Worker. You can also use a Discord URL that ends in `/slack`.
 5. Continue with the event subscription in section 6. Discord notifications do not require a Cloudflare API token at runtime.
 
-The [Discord webhook](https://docs.discord.com/developers/resources/webhook) sends a Japanese status summary, branch, short commit ID, and a link to the build. It omits log contents and author details, disables mentions, and retries delivery through the queue. If both webhooks are configured, only Discord receives the event.
+The [Discord webhook](https://docs.discord.com/developers/resources/webhook) sends a Japanese status summary, branch, short commit ID, and a link to the build. Successful builds also show the first line of the commit message when present, truncated to fit [Discord's field limit](https://docs.discord.com/developers/resources/message#embed-object-embed-limits). It omits log contents and author details, disables mentions, and retries delivery through the queue. If both webhooks are configured, only Discord receives the event.
 
 #### Other Webhooks
 

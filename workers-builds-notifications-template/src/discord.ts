@@ -1,6 +1,20 @@
 import { getBuildStatus, getDashboardUrl } from "./helpers";
 import type { CloudflareEvent } from "./types";
 
+const FIELD_VALUE_LIMIT = 1024;
+
+function commitSubject(message?: string): string {
+	if (typeof message !== "string") return "";
+	const subject = message.split(/[\r\n\u2028\u2029]/, 1)[0].trim();
+	if (subject.length <= FIELD_VALUE_LIMIT) return subject;
+
+	// Leave room for the ellipsis and avoid cutting a surrogate pair in half.
+	return (
+		subject.slice(0, FIELD_VALUE_LIMIT - 1).replace(/[\uD800-\uDBFF]$/, "") +
+		"…"
+	);
+}
+
 export async function sendDiscordNotification(
 	webhook: string,
 	event: CloudflareEvent,
@@ -42,6 +56,16 @@ export async function sendDiscordNotification(
 			value: meta.commitHash.slice(0, 7),
 			inline: true,
 		});
+	}
+	if (status.isSucceeded && !status.isCancelled) {
+		const subject = commitSubject(meta?.commitMessage);
+		if (subject) {
+			fields.push({
+				name: "コミットメッセージ",
+				value: subject,
+				inline: false,
+			});
+		}
 	}
 
 	// Link to authenticated logs instead of forwarding their contents.
